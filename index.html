@@ -296,16 +296,10 @@
     font-size:clamp(38px,11vw,48px);color:var(--gold-soft);max-width:100%;line-height:1.25}
   .sign .hrt{color:#e03048;font-size:.62em;vertical-align:.35em}
 
-  /* romantic YouTube mini player kept small and clear of the design */
-  #ytWrap{position:fixed;left:16px;z-index:65;width:124px;aspect-ratio:16/9;
-    bottom:calc(80px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
-    border-radius:12px;overflow:hidden;border:1px solid rgba(210,172,103,.75);
-    box-shadow:0 14px 30px rgba(0,0,0,.55);background:#1a0207;
-    opacity:0;transform:translateY(10px);pointer-events:none;
-    transition:opacity .6s ease,transform .6s ease}
-  #ytWrap.on{opacity:.95;transform:none}
-  #ytWrap iframe{width:100%;height:100%;display:block;border:0}
-  #musicBar.needs-sound .mb-play{color:#fff;border-color:#e03048;background:rgba(224,48,72,.35)}
+  /* romantic YouTube song: sound only, the player picture never shows */
+  #ytWrap{position:fixed;left:0;bottom:0;z-index:0;width:10px;height:10px;
+    overflow:hidden;opacity:0;pointer-events:none}
+  #ytWrap iframe{width:10px;height:10px;display:block;border:0}
 
   /* music pill */
   #musicBar{position:fixed;right:16px;z-index:70;display:none;align-items:center;direction:ltr;
@@ -1031,33 +1025,21 @@
   tick();
   setInterval(tick, 1000);
 
-  /* ---------- romantic music: YouTube mini player, WebAudio fallback ----------
-     Official iframe embed of the romantic instrumental video. Starts only
-     after the seal tap at low volume. The equalizer button and the play
-     button both pause and resume it through the YouTube IFrame API. If the
-     browser blocks sound despite the tap it plays muted and the play
-     button shows a note until she taps it to unmute. The gentle WebAudio
-     piano below is only a fallback if YouTube fails to load. */
-  var ytWrap = document.getElementById("ytWrap");
-  var ytPlayer = null, ytReady = false, ytFailed = false, ytMutedAuto = false;
-  var ytCheckTimer = null, ytWaitTimer = null;
-  var actx = null, master = null, noteTimer = null, step = 0;
-  var musicOn = false, fallbackOn = false;
-  var melody = [523.25, 659.25, 783.99, 880.00, 783.99, 659.25, 587.33, 659.25,
-                523.25, 659.25, 783.99, 1046.50, 880.00, 783.99, 659.25, 587.33];
-  var bass = [261.63, 220.00, 174.61, 196.00];
+  /* ---------- romantic music: the YouTube song only ----------
+     The one and only music is the romantic YouTube track WPQNnLFq97Y,
+     played through the official IFrame API with sound on, starting
+     from the seal tap. The player itself stays invisible. If the
+     browser holds playback back, playVideo/unMute/setVolume(40) are
+     retried on ready, on a short retry ladder, and at her first
+     later tap or key press, until the song is audibly playing.
+     The equalizer and play buttons pause and resume this song only. */
+  var ytPlayer = null, ytReady = false, musicOn = false;
+  var ytRetryTimer = null, ytApiLoading = false, ytApiTries = 0;
 
   function setPlayingUI(playing){
     musicBar.classList.toggle("playing", playing);
-    if(playing && ytMutedAuto){
-      musicBar.classList.add("needs-sound");
-      playBtn.textContent = "♪";
-      playBtn.setAttribute("aria-label", "دوسي حتى يطلع صوت الموسيقى");
-    } else {
-      musicBar.classList.remove("needs-sound");
-      playBtn.textContent = playing ? "❚❚" : "▶";
-      playBtn.setAttribute("aria-label", "شغلي أو وكفي الموسيقى");
-    }
+    playBtn.textContent = playing ? "❚❚" : "▶";
+    playBtn.setAttribute("aria-label", "شغلي أو وكفي الموسيقى");
   }
   function ytState(){
     try { return (ytPlayer && ytPlayer.getPlayerState) ? ytPlayer.getPlayerState() : -1; }
@@ -1067,167 +1049,105 @@
     try { return !!(ytPlayer && ytPlayer.isMuted && ytPlayer.isMuted()); }
     catch(err){ return false; }
   }
-  function verifyYt(phase, attempt){
-    clearTimeout(ytCheckTimer);
-    ytCheckTimer = setTimeout(function(){
-      if(!musicOn) return;
-      var st = ytState();
-      if(st === 1){                              /* playing */
-        /* muted autoplay (ours or the browser's) must show the note
-           button so her first tap unmutes instead of pausing */
-        ytMutedAuto = (phase === "muted" || ytIsMuted());
-        setPlayingUI(true);
-        return;
-      }
-      if(st === 3 && attempt < 3){ verifyYt(phase, attempt + 1); return; }
-      if(phase === "sound"){
-        /* sound autoplay blocked despite the tap: play muted instead */
-        try { ytPlayer.mute(); ytPlayer.playVideo(); } catch(err){}
-        ytMutedAuto = true;
-        setPlayingUI(true);
-        verifyYt("muted", 0);
-      } else if(st === 3){
-        ytMutedAuto = true; setPlayingUI(true);
-      } else {
-        ytFailed = true; ytMutedAuto = false;
-        ytWrap.classList.remove("on");
-        startFallbackMusic();
-      }
-    }, attempt === 0 ? 1700 : 1200);
+  function ytAudible(){
+    return ytState() === 1 && !ytIsMuted();
   }
   function tryYtPlay(){
-    if(!ytReady || ytFailed || !ytPlayer) return false;
+    if(!musicOn || !ytReady || !ytPlayer) return false;
     try {
+      ytPlayer.unMute();
       ytPlayer.setVolume(40);
-      if(ytPlayer.isMuted && ytPlayer.isMuted()) ytPlayer.unMute();
       ytPlayer.playVideo();
     } catch(err){ return false; }
-    ytWrap.classList.add("on");
-    setPlayingUI(true);
-    verifyYt("sound", 0);
     return true;
   }
-
-  window.onYouTubeIframeAPIReady = function(){
+  function scheduleYtRetries(){
+    clearTimeout(ytRetryTimer);
+    var delays = [700, 1600, 3200, 6500, 12000], i = 0;
+    function step(){
+      if(!musicOn) return;
+      if(ytAudible()){ setPlayingUI(true); return; }
+      if(!ytReady) loadYtApi();
+      tryYtPlay();
+      if(i < delays.length) ytRetryTimer = setTimeout(step, delays[i++]);
+    }
+    ytRetryTimer = setTimeout(step, delays[i++]);
+  }
+  function createYtPlayer(){
+    if(ytPlayer || !(window.YT && window.YT.Player)) return;
     try {
       ytPlayer = new YT.Player("ytPlayer", {
+        width: "10", height: "10",
         videoId: "WPQNnLFq97Y",
         playerVars: { autoplay: 0, controls: 0, disablekb: 1, fs: 0,
                       modestbranding: 1, playsinline: 1, rel: 0,
-                      loop: 1, playlist: "WPQNnLFq97Y" },
+                      iv_load_policy: 3, loop: 1, playlist: "WPQNnLFq97Y" },
         events: {
           onReady: function(){
             ytReady = true;
-            try { ytPlayer.setVolume(40); } catch(err){}
-            if(musicOn) tryYtPlay();
+            try {
+              var frame = ytPlayer.getIframe();
+              if(frame){ frame.setAttribute("tabindex", "-1"); frame.setAttribute("aria-hidden", "true"); }
+              ytPlayer.setVolume(40);
+            } catch(err){}
+            if(musicOn){ tryYtPlay(); scheduleYtRetries(); }
           },
           onStateChange: function(e){
             if(e.data === 1){                    /* playing */
-              stopFallbackMusic();
-              ytWrap.classList.add("on");
-              if(ytIsMuted()) ytMutedAuto = true;
-              if(musicOn) setPlayingUI(true);
-            } else if((e.data === 2 || e.data === 0) && !fallbackOn){
+              if(musicOn){
+                if(ytIsMuted()) tryYtPlay();     /* sound on, never muted */
+                setPlayingUI(true);
+              }
+            } else if(e.data === 0 && musicOn){  /* ended: loop it */
+              tryYtPlay();
+            } else if(e.data === 2 && !musicOn){ /* paused by her tap */
               setPlayingUI(false);
             }
           },
           onError: function(){
-            ytFailed = true; ytMutedAuto = false;
-            ytWrap.classList.remove("on");
-            if(musicOn) startFallbackMusic();
+            if(musicOn) scheduleYtRetries();
           }
         }
       });
     } catch(err){
-      ytFailed = true;
-      if(musicOn) startFallbackMusic();
+      ytPlayer = null;
+      if(musicOn) setTimeout(loadYtApi, 2500);
     }
+  }
+  function loadYtApi(){
+    if(window.YT && window.YT.Player){ createYtPlayer(); return; }
+    if(ytApiLoading || ytApiTries >= 3) return;
+    ytApiLoading = true;
+    ytApiTries++;
+    var s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = function(){
+      ytApiLoading = false;
+      if(musicOn) setTimeout(loadYtApi, 2500);
+    };
+    document.head.appendChild(s);
+  }
+  window.onYouTubeIframeAPIReady = function(){
+    ytApiLoading = false;
+    createYtPlayer();
   };
-  var ytScript = document.createElement("script");
-  ytScript.src = "https://www.youtube.com/iframe_api";
-  ytScript.onerror = function(){
-    ytFailed = true;
-    if(musicOn) startFallbackMusic();
-  };
-  document.head.appendChild(ytScript);
-
-  /* gentle WebAudio piano, fallback only */
-  function playNote(freq, vol, dur){
-    var t = actx.currentTime;
-    var osc = actx.createOscillator(), osc2 = actx.createOscillator();
-    var g = actx.createGain(), g2 = actx.createGain();
-    osc.type = "triangle"; osc.frequency.value = freq;
-    osc2.type = "sine"; osc2.frequency.value = freq * 2;
-    g2.gain.value = .28;
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(vol, t + .015);
-    g.gain.exponentialRampToValueAtTime(.0001, t + dur);
-    osc.connect(g); osc2.connect(g2); g2.connect(g); g.connect(master);
-    osc.start(t); osc2.start(t); osc.stop(t + dur + .05); osc2.stop(t + dur + .05);
-  }
-  function scheduleStep(){
-    playNote(melody[step % melody.length], .5, 2.4);
-    if(step % 4 === 0) playNote(bass[(step / 4) % bass.length], .34, 3.6);
-    step++;
-  }
-  function startFallbackMusic(){
-    if(fallbackOn || !musicOn) return;
-    try {
-      if(!actx){
-        var AC = window.AudioContext || window.webkitAudioContext;
-        if(!AC){ setPlayingUI(false); return; }
-        actx = new AC();
-        master = actx.createGain(); master.gain.value = .16;
-        var filter = actx.createBiquadFilter();
-        filter.type = "lowpass"; filter.frequency.value = 2400;
-        master.connect(filter); filter.connect(actx.destination);
-      }
-      actx.resume();
-      if(!noteTimer){ scheduleStep(); noteTimer = setInterval(scheduleStep, 640); }
-      fallbackOn = true;
-      setPlayingUI(true);
-    } catch(err){ setPlayingUI(false); }
-  }
-  function stopFallbackMusic(){
-    if(!fallbackOn) return;
-    fallbackOn = false;
-    if(noteTimer){ clearInterval(noteTimer); noteTimer = null; }
-    if(actx) actx.suspend();
-  }
+  loadYtApi();   /* preload so the song can start the moment she taps the seal */
 
   function startMusic(){
     musicOn = true;
-    if(ytMutedAuto && ytReady && ytPlayer){
-      /* her tap on the music button unmutes the muted autoplay */
-      try {
-        ytPlayer.unMute(); ytPlayer.setVolume(40); ytPlayer.playVideo();
-      } catch(err){}
-      ytMutedAuto = false;
-      ytWrap.classList.add("on");
-      setPlayingUI(true);
-      return;
-    }
-    if(tryYtPlay()) return;
-    if(ytFailed){ startFallbackMusic(); return; }
-    /* YouTube still loading: give it a few seconds, then fall back */
     setPlayingUI(true);
-    clearTimeout(ytWaitTimer);
-    ytWaitTimer = setTimeout(function(){
-      if(musicOn && !ytReady) startFallbackMusic();
-    }, 4000);
+    loadYtApi();
+    tryYtPlay();
+    scheduleYtRetries();
   }
   function stopMusic(){
     musicOn = false;
-    ytMutedAuto = false;
-    clearTimeout(ytCheckTimer);
-    clearTimeout(ytWaitTimer);
+    clearTimeout(ytRetryTimer);
     if(ytReady && ytPlayer){ try { ytPlayer.pauseVideo(); } catch(err){} }
-    stopFallbackMusic();
     setPlayingUI(false);
   }
   function toggleMusic(){
-    if(ytMutedAuto && musicOn) startMusic();
-    else if(musicOn) stopMusic();
+    if(musicOn) stopMusic();
     else startMusic();
   }
   playBtn.addEventListener("click", function(){ playBtn.blur(); toggleMusic(); });
@@ -1236,6 +1156,15 @@
     musicBar.classList.add("expanded");
     toggleMusic();
   });
+  /* first later interaction: if the song has not audibly started yet
+     (or the browser muted it), this tap or key press starts it with
+     sound. A tap on the music buttons still ends in their click,
+     which pauses, so her pause always wins. */
+  function nudgeMusic(){
+    if(musicOn && !ytAudible()){ loadYtApi(); tryYtPlay(); }
+  }
+  document.addEventListener("pointerdown", nudgeMusic, true);
+  document.addEventListener("keydown", nudgeMusic, true);
 
   /* ---------- snow: hex flakes + soft dots + blurred foreground ---------- */
   if(reduced) return;
